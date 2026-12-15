@@ -1,62 +1,182 @@
 # fastdesk
 
 Fixed-resolution, low-latency remote desktop between two Macs on the same network.
-One binary. `host` runs on the Mac you control, `connect` on the Mac you sit at.
 
-Screen is captured at a fixed size (default 3440x1440, 60 fps), encoded as HEVC on the
-hardware encoder, sent over an encrypted TCP link, decoded on hardware and shown in one window.
-Mouse and keyboard go the other way.
+One small binary, no account, no cloud, no installer. `host` runs on the Mac you want to control,
+`connect` on the Mac you sit at.
 
-## Build
+It exists because macOS Screen Sharing gives a choice between Standard mode (keeps your real
+resolution, slow) and High Performance mode (fast, but replaces your display with a virtual one
+capped at 4K and picks the resolution for you). fastdesk shows the real screen at a size you fix,
+at 60 fps.
+
+## Requirements
+
+- Two Apple silicon Macs. Built for macOS 14 or later; tested on macOS 26 only.
+- Both on the same network. A cable is strongly preferred; see [Network](#network).
+
+## Install
+
+Download `fastdesk-macos-arm64.tar.gz` from the
+[releases page](https://github.com/ruleking/fastdesk/releases) on both Macs, or fetch it in Terminal:
+
+    curl -L -o fastdesk.tar.gz https://github.com/ruleking/fastdesk/releases/latest/download/fastdesk-macos-arm64.tar.gz
+    tar xzf fastdesk.tar.gz
+    cd fastdesk
+
+The binary is not signed with an Apple developer certificate. If you downloaded it with a browser,
+macOS blocks it until you remove the download mark:
+
+    xattr -d com.apple.quarantine fastdesk
+
+A download with `curl` does not get that mark.
+
+Or build it yourself:
 
     swift build -c release
-    cp .build/release/fastdesk bin/fastdesk
+    cp .build/release/fastdesk .
 
 ## Setup (once)
 
-1. Copy `bin/fastdesk` to the Mac you want to control.
-2. There, in Terminal (not over ssh): `./fastdesk host`
-   - Allow Terminal under System Settings > Privacy & Security > Screen & System Audio Recording
-     and > Accessibility. Start it again.
-   - It prints a key.
-3. On the Mac you sit at: `bin/fastdesk connect <ip> --key <key>`
-   - The key is remembered in `~/.fastdesk/key`; later just `bin/fastdesk connect <ip>`.
-   - To send Cmd+Tab, Cmd+Space and other system shortcuts to the remote Mac, allow your
-     terminal app under Accessibility here too. Without it they stay local.
+1. On the Mac you want to control, open Terminal (not ssh) and run `./fastdesk host`.
+   macOS asks for two permissions for Terminal, under System Settings > Privacy & Security:
+   **Screen & System Audio Recording** and **Accessibility**. Allow both and start it again.
+   It prints a key.
+2. On the Mac you sit at: `./fastdesk connect <ip of the other Mac> --key <key>`.
+   The key is saved in `~/.fastdesk/key`; afterwards `./fastdesk connect <ip>` is enough.
+3. Optional, same Mac: allow your terminal app under Accessibility, so system shortcuts such as
+   Cmd+Tab and Cmd+Space go to the remote Mac while the fastdesk window has focus.
+
+macOS lists the permission under the app that started fastdesk (Terminal), not under "fastdesk".
+
+To start the host at login, add `fastdesk-host.command` to System Settings > General > Login Items.
 
 ## Use
 
-    fastdesk host [--size 3440x1440] [--fps 60] [--mbps 150] [--display N] [--port 7878] [--open] [--video-cursor] [--stats]
+    fastdesk host [--size 3440x1440] [--fps 60] [--mbps 150] [--display N] [--port 7878]
+                  [--open] [--video-cursor] [--no-low-latency] [--stats]
     fastdesk connect <ip> [--key KEY] [--fullscreen] [--no-grab] [--port 7878] [--stats]
 
-The pointer you see is the local one, so it moves with no delay; the host only sends its shape.
-`--video-cursor` on the host draws the pointer into the video instead.
+Keys go to the remote Mac only while the fastdesk window has focus. Click another window to type
+locally.
+
+| Keys | Does |
+|---|---|
+| Ctrl+Option+Cmd+F | Fullscreen (1:1 pixels when the screen matches `--size`) |
+| Ctrl+Option+Cmd+G | System shortcuts go to the remote Mac or stay local |
+| Ctrl+Option+Cmd+Q | Quit |
+| Ctrl+Left / Ctrl+Right | Always stay local, to switch Spaces on the Mac you sit at |
 
 Text you copy on one Mac can be pasted on the other (plain text, up to 1 MB).
 
-Ctrl+Left / Ctrl+Right stay on the Mac you sit at, to switch Spaces there.
+### Host options
 
-`--mbps` is the bit budget for bursts (default 150). A normal desktop uses 1-5 Mbit/s; the budget only
-matters when the whole screen changes. Too low and the encoder skips frames after such a change, which
-shows as a freeze. Lower it on WiFi.
+| Option | Meaning |
+|---|---|
+| `--size WxH` | Size of the picture that is sent. Use the pixel size of the host's display. |
+| `--display N` | Which display to share; the host lists them at start. Default: the main one. |
+| `--mbps N` | Bit budget for bursts. See [Encoder settings](#encoder-settings). |
+| `--open` | No key. Anyone who can reach the port can view and control this Mac. |
+| `--video-cursor` | Draw the pointer into the video instead of sending its shape. |
+| `--no-low-latency` | Use the encoder's default rate control. Adds about 60 ms of delay. |
+| `--stats` | Print numbers every 2 s and write them to `~/.fastdesk/host.log`. |
 
-`--stats` on the host also writes its lines to `~/.fastdesk/host.log`.
+## How it works
 
-`--open` on the host drops the key. Anyone who can reach the port can then view and control that Mac.
+```
+ host Mac                                              client Mac
+ ┌──────────────────────────────────────────┐          ┌───────────────────────────────────┐
+ │ ScreenCaptureKit ─▶ HEVC hardware encoder ├── TLS ──▶ hardware decoder ─▶ one window     │
+ │ CGEvent injection ◀──────────────────────┤◀── TCP ──┤ mouse, keyboard                    │
+ │ pointer shape, clipboard ────────────────▶│◀────────▶│ local pointer, clipboard           │
+ └──────────────────────────────────────────┘          └───────────────────────────────────┘
+```
 
-`fastdesk-host.command` starts the host in Terminal; add it to Login Items to start it at login.
+**Picture.** The host captures one display with ScreenCaptureKit at the fixed size, as 4:2:0
+video frames, and only when something on screen changes. Each frame goes straight into the
+hardware HEVC encoder (VideoToolbox) with frame reordering off, so one frame in gives one frame
+out. The client wraps each frame in a sample buffer marked "display immediately" and hands it to
+`AVSampleBufferDisplayLayer`, which decodes on hardware and shows it. There is no buffer on either
+side: a frame that cannot be sent in time is skipped, never queued, so delay cannot build up.
 
-Client hotkeys, Ctrl+Option+Cmd plus:
+**A still screen** produces no frames. The host re-sends the last frame twice after the screen
+goes quiet, which lets the encoder sharpen it, and sends a keyframe when a client connects.
 
-- `F` fullscreen (1:1 pixels on a 3440x1440 screen)
-- `G` system shortcuts go local or remote
-- `Q` quit
+**Pointer.** The pointer you see is the client Mac's own, so it moves with no delay at all. The
+host leaves the pointer out of the video and sends only its shape (arrow, text beam, resize...)
+when it changes: about 1.5 KB the first time a shape is seen, 8 bytes after that.
 
-Keys go to the remote Mac only while the fastdesk window has focus. Click another window to type locally.
+**Input.** The client sends mouse positions as fractions of the picture, plus buttons, scroll and
+key codes. The host turns them into system events with `CGEvent`. If the host falls behind on
+pointer moves it keeps only the newest. When the client loses focus or disconnects, every key and
+button it was holding is released, so nothing sticks.
+
+**System shortcuts.** Cmd+Tab and friends never reach an ordinary window. With Accessibility
+permission the client installs an event tap that catches them while its window has focus and
+sends them to the host instead.
+
+**Transport.** One TCP connection with TLS, keyed by a pre-shared key (TLS-PSK): the key both
+authenticates and encrypts, and there are no certificates. Messages are length-prefixed. Nagle's
+algorithm and delayed acknowledgements are both off.
+
+**Threads.** On the host, capture and encoding run on one queue, connection bookkeeping on a
+second, and input injection on a third, so a busy encoder never delays a key press and a slow
+input event never makes the link look full. On the client, receiving and decoding run off the UI
+thread.
+
+### Encoder settings
+
+Measured on an M1 Max at 3440x1440 and 60 fps, with the whole screen changing every 2 seconds:
+
+| Rate control | Budget | Frames skipped of 120 | Encode delay |
+|---|---|---|---|
+| Low-latency | 40 Mbit/s | 35-60 | 17 ms |
+| Default | 40 Mbit/s | 0 | 60 ms, constant |
+| Low-latency (default here) | 150 Mbit/s | 0 | 17 ms |
+
+The encoder's low-latency mode skips frames after a big change when the budget is too small,
+which looks like a freeze. Its default mode never skips but holds frames back. So fastdesk uses
+low-latency mode with a budget large enough that it never has to skip. The budget is a ceiling
+for bursts: an ordinary desktop uses 1-5 Mbit/s.
+
+### Network
+
+- Wired gigabit is what this was tuned on: about 1 ms, no spikes.
+- On WiFi it works, but latency spikes show as hitches. Lower the budget, e.g. `--mbps 40`.
+- Known limit: a single very large frame (a few hundred KB, e.g. switching between full-screen
+  apps) can still take a few hundred ms to cross the link, even on gigabit, and the frames behind
+  it are skipped meanwhile. `--stats` shows it as a high "send wait".
+
+### Reading `--stats`
+
+    sent 114 (0.8 Mbit/s, biggest 4 KB) | captured 114, incomplete 0, late 0, link-dropped 0,
+    encoder-skipped 0 | encode avg 15.2 max 24.6 ms | send wait max 17 ms, queue max 1 |
+    input max 0.3 ms, backlog 1
+
+| Field | Meaning |
+|---|---|
+| sent / captured | Frames sent to the client, of frames the screen produced, per 2 s |
+| late | Skipped because capture delivered them more than 40 ms old |
+| link-dropped | Skipped because earlier frames were still waiting to be sent |
+| encoder-skipped | Skipped by the encoder itself (budget too small) |
+| send wait | Longest time the network took to accept one message |
+| input max, backlog | Slowest single input event, and how many were waiting |
 
 ## Limits
 
 - The host runs in the logged-in session. It cannot show the login screen or a locked screen.
+- It shares a real display. It does not create a virtual one, so the picture has the shape of
+  the host's screen.
 - No audio or file transfer. Clipboard is text only.
 - One client at a time; a new one replaces the old.
-- `--test-pattern` on the host sends a moving bar instead of the screen and ignores input, to test the link.
+- The key in `~/.fastdesk/key` is all that protects the host. Keep it private, and do not expose
+  the port to the internet.
+
+## Development
+
+Source is four files in `Sources/fastdesk`: `main.swift` (arguments), `Proto.swift` (messages,
+framing, TLS, key file), `Host.swift`, `Client.swift`.
+
+`fastdesk host --test-pattern` sends a moving bar instead of the screen and ignores input, which
+tests the whole pipeline without any permissions. With `FASTDESK_NOISE=burst` in the environment
+it adds a burst of full-screen noise every 2 seconds, the worst case for the encoder.
