@@ -21,68 +21,52 @@ struct HostOptions {
     var lowLatency = false  // encoder low-latency rate control: steadier bitrate, but skips frames after big changes
 }
 
+/// Counters for one reporting interval. Every place a frame can be lost has its own name.
 private final class HostStats {
     private let lock = NSLock()
-    private var frames = 0, bytes = 0, dropped = 0, late = 0, queueMax = 0
-    private var inputMax: UInt64 = 0, backlogMax = 0, skipped = 0
+    private var counts: [String: Int] = [:]
+    private var maxes: [String: Double] = [:]
+    private var bytes = 0
     private var encodeNanos: UInt64 = 0
+
+    func count(_ key: String) {
+        lock.lock()
+        counts[key, default: 0] += 1
+        lock.unlock()
+    }
+    func peak(_ key: String, _ v: Double) {
+        lock.lock()
+        maxes[key] = max(maxes[key] ?? 0, v)
+        lock.unlock()
+    }
     func encoded(bytes n: Int, nanos: UInt64) {
         lock.lock()
-        frames += 1
+        counts["sent", default: 0] += 1
         bytes += n
         encodeNanos += nanos
-        lock.unlock()
-    }
-    func drop() {
-        lock.lock()
-        dropped += 1
-        lock.unlock()
-    }
-    func encoderSkipped() {
-        lock.lock()
-        skipped += 1
-        lock.unlock()
-    }
-    func skipLate() {
-        lock.lock()
-        late += 1
-        lock.unlock()
-    }
-    func input(nanos: UInt64) {
-        lock.lock()
-        inputMax = max(inputMax, nanos)
-        lock.unlock()
-    }
-    func backlog(_ n: Int) {
-        lock.lock()
-        backlogMax = max(backlogMax, n)
-        lock.unlock()
-    }
-    func queue(_ n: Int) {
-        lock.lock()
-        queueMax = max(queueMax, n)
+        maxes["encodeMs"] = max(maxes["encodeMs"] ?? 0, Double(nanos) / 1e6)
+        maxes["frameKB"] = max(maxes["frameKB"] ?? 0, Double(n) / 1024)
         lock.unlock()
     }
     func report(seconds: Double) -> String {
         lock.lock()
         defer {
-            frames = 0
+            counts.removeAll(keepingCapacity: true)
+            maxes.removeAll(keepingCapacity: true)
             bytes = 0
-            dropped = 0
-            late = 0
-            queueMax = 0
-            inputMax = 0
-            backlogMax = 0
-            skipped = 0
             encodeNanos = 0
             lock.unlock()
         }
-        let ms = frames > 0 ? Double(encodeNanos) / Double(frames) / 1e6 : 0
+        func c(_ k: String) -> Int { counts[k] ?? 0 }
+        func m(_ k: String) -> Double { maxes[k] ?? 0 }
+        let sent = c("sent")
+        let avg = sent > 0 ? Double(encodeNanos) / Double(sent) / 1e6 : 0
         return String(
             format:
-                "%.0f fps, %.1f Mbit/s, encode %.1f ms, link-dropped %d, late %d, encoder-skipped %d, send queue max %d, input max %.1f ms, input backlog %d",
-            Double(frames) / seconds, Double(bytes) * 8 / seconds / 1e6, ms, dropped, late, skipped, queueMax,
-            Double(inputMax) / 1e6, backlogMax)
+                "sent %d (%.1f Mbit/s, biggest %.0f KB) | captured %d, incomplete %d, late %d, link-dropped %d, encoder-skipped %d | encode avg %.1f max %.1f ms | send wait max %.0f ms, queue max %.0f | input max %.1f ms, backlog %.0f",
+            sent, Double(bytes) * 8 / seconds / 1e6, m("frameKB"),
+            c("captured"), c("incomplete"), c("late"), c("linkDropped"), c("encoderSkipped"),
+            avg, m("encodeMs"), m("sendWaitMs"), m("queue"), m("inputMs"), m("backlog"))
     }
 }
 
@@ -134,6 +118,7 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
     private var lastBuffer: CVPixelBuffer?
     private var lastFrameAt = DispatchTime.now()
     private var refineLeft = 0
+    private var lastSubmitNanos: UInt64 = 0
     private var forceKey = true
     private var displayBounds = CGRect.zero
     private var buttonsDown = Set<UInt8>()
@@ -143,6 +128,12 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
     private var noise: [UInt8] = []
     private let eventSource = CGEventSource(stateID: .hidSystemState)
     private var awake: NSObjectProtocol?
+    private var statsFile: FileHandle?
+    static func clock() -> String {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        return f.string(from: Date())
+    }
     private var sentCursors = Set<UInt64>()  // on net
     private var polledCursor: UInt64 = 0  // on main
     private var cursorTimer: Timer?
@@ -182,9 +173,15 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
             }
         }
         if opt.stats {
+            // Also kept in a file, so a laggy moment can be looked up afterwards.
+            let path = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".fastdesk/host.log").path
+            FileManager.default.createFile(atPath: path, contents: nil)
+            statsFile = FileHandle(forWritingAtPath: path)
             every(2) { [weak self] in
                 guard let self else { return }
-                log("host: " + self.stats.report(seconds: 2))
+                let line = "host: " + self.stats.report(seconds: 2)
+                log(line)
+                self.statsFile?.write(Data((Host.clock() + " " + line + "\n").utf8))
             }
         }
         log("host: \(opt.width)x\(opt.height) @ \(opt.fps) fps, \(opt.mbps) Mbit/s, port \(opt.port)")
@@ -321,9 +318,10 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
         guard let ch = channel, let s = session else { return }
         // Link behind: skip before encoding, so the frames that do go out still decode in order.
         let waiting = ch.pending
-        stats.queue(waiting)
+        stats.peak("queue", Double(waiting))
+        stats.peak("sendWaitMs", Double(ch.takeMaxSendNanos()) / 1e6)
         if waiting > 3 {
-            stats.drop()
+            stats.count("linkDropped")
             return
         }
         var props: CFDictionary?
@@ -332,6 +330,7 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
             forceKey = false
         }
         let t0 = DispatchTime.now().uptimeNanoseconds
+        lastSubmitNanos = t0
         let pts = CMTime(value: Int64(t0 / 1000), timescale: 1_000_000)
         let stats = self.stats
         VTCompressionSessionEncodeFrame(
@@ -340,7 +339,7 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
         ) { status, flags, sb in
             guard status == noErr, let sb, !flags.contains(.frameDropped) else {
                 if status != noErr, Host.complained.testAndSet() { log("host: encoder error \(status)") }
-                stats.encoderSkipped()
+                stats.count("encoderSkipped")
                 return
             }
             let n = Host.ship(sb, to: ch)
@@ -455,22 +454,30 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sb: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard type == .screen, sb.isValid, let pb = sb.imageBuffer else { return }
+        guard type == .screen else { return }
+        guard sb.isValid, let pb = sb.imageBuffer else {
+            stats.count("incomplete")
+            return
+        }
         if let att = (CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: false)
             as? [[SCStreamFrameInfo: Any]])?.first,
             let raw = att[.status] as? Int, let status = SCFrameStatus(rawValue: raw),
             status != .complete
         {
+            stats.count("incomplete")
             return
         }
+        stats.count("captured")
         // Encoder fell behind (busy screen, loaded machine): the frames waiting here are already
         // old. Showing them late is worse than skipping to the newest, so skip.
         let age = CMClockGetTime(CMClockGetHostTimeClock()).seconds - sb.presentationTimeStamp.seconds
-        if age > 0.040, age < 1 {
+        // Never skip two in a row for long: something must keep flowing, or a busy screen freezes.
+        let sinceSubmit = DispatchTime.now().uptimeNanoseconds &- lastSubmitNanos
+        if age > 0.040, age < 1, sinceSubmit < 25_000_000 {
             lastBuffer = pb
             lastFrameAt = .now()
             refineLeft = 2
-            stats.skipLate()
+            stats.count("late")
             return
         }
         gotFrame(pb)
@@ -563,7 +570,7 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
         let start = !draining
         if start { draining = true }
         lock.unlock()
-        stats.backlog(n)
+        stats.peak("backlog", Double(n))
         if start { net.async { self.drain() } }
     }
 
@@ -581,7 +588,7 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
                 if isMove(e), i + 1 < batch.count, isMove(batch[i + 1]) { continue }
                 let t0 = DispatchTime.now().uptimeNanoseconds
                 handle(e.0, e.1)
-                stats.input(nanos: DispatchTime.now().uptimeNanoseconds - t0)
+                stats.peak("inputMs", Double(DispatchTime.now().uptimeNanoseconds - t0) / 1e6)
             }
         }
     }

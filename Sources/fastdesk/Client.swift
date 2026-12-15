@@ -378,7 +378,8 @@ final class Client: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if opt.stats {
             let r = renderer
             let err = r.status == .failed ? " DECODER FAILED \(r.error.map { "\($0)" } ?? "")" : ""
-            log(String(format: "client: %@, %@, hand-to-decoder max %.1f ms, longest gap %.0f ms%@", status, line, show, gap, err))
+            let recv = Double(channel?.takeMaxRecvNanos() ?? 0) / 1e6
+            log(String(format: "client: %@, %@, hand-to-decoder max %.1f ms, frame arrival max %.0f ms, longest gap %.0f ms%@", status, line, show, recv, gap, err))
         }
         updateTitle(line)
     }

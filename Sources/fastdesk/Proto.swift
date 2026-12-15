@@ -75,6 +75,8 @@ final class Channel {
     private let queue: DispatchQueue
     private let lock = NSLock()
     private var inFlight = 0
+    private var maxSendNanos: UInt64 = 0
+    private var maxRecvNanos: UInt64 = 0
     private var closed = false
 
     var onMessage: ((Msg, Data) -> Void)?
@@ -90,6 +92,26 @@ final class Channel {
         lock.lock()
         defer { lock.unlock() }
         return inFlight
+    }
+
+    /// Longest time the network took to accept one message since the last call.
+    func takeMaxSendNanos() -> UInt64 {
+        lock.lock()
+        defer {
+            maxSendNanos = 0
+            lock.unlock()
+        }
+        return maxSendNanos
+    }
+
+    /// Longest time one message body took to arrive, after its header, since the last call.
+    func takeMaxRecvNanos() -> UInt64 {
+        lock.lock()
+        defer {
+            maxRecvNanos = 0
+            lock.unlock()
+        }
+        return maxRecvNanos
     }
 
     func start(onReady: @escaping () -> Void) {
@@ -120,12 +142,14 @@ final class Channel {
         }
         inFlight += 1
         lock.unlock()
+        let t0 = DispatchTime.now().uptimeNanoseconds
         conn.send(
             content: out,
             completion: .contentProcessed { [weak self] err in
                 guard let self else { return }
                 self.lock.lock()
                 self.inFlight -= 1
+                self.maxSendNanos = max(self.maxSendNanos, DispatchTime.now().uptimeNanoseconds - t0)
                 self.lock.unlock()
                 if let err { self.queue.async { self.close("\(err)") } }
             })
@@ -167,8 +191,12 @@ final class Channel {
     }
 
     private func readBody(_ type: UInt8, _ n: Int) {
+        let t0 = DispatchTime.now().uptimeNanoseconds
         conn.receive(minimumIncompleteLength: n, maximumLength: n) { [weak self] d, _, _, err in
             guard let self else { return }
+            self.lock.lock()
+            self.maxRecvNanos = max(self.maxRecvNanos, DispatchTime.now().uptimeNanoseconds - t0)
+            self.lock.unlock()
             guard let d, d.count == n, err == nil else {
                 self.close(err.map { "\($0)" } ?? "peer closed")
                 return
