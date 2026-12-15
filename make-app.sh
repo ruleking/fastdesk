@@ -16,4 +16,6 @@ cp .build/release/fastdesk "$app/Contents/MacOS/fastdesk"
 cp Resources/Info.plist "$app/Contents/Info.plist"
 cp Resources/fastdesk.icns "$app/Contents/Resources/fastdesk.icns"
 codesign --force --sign "${SIGN_ID:--}" "$app"
-echo "built $app"
+# Without metadata files: `unzip` would write them into the bundle and break the signature.
+ditto -c -k --norsrc --noextattr --keepParent "$app" build/fastdesk-app.zip
+echo "built $app and build/fastdesk-app.zip"
