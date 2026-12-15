@@ -26,6 +26,8 @@ final class AppUI: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDele
     private let fullscreenBox = NSButton(checkboxWithTitle: "Open full screen", target: nil, action: nil)
     private let hint = NSTextField(wrappingLabelWithString: "")
     private let hintButton = NSButton(title: "Open Settings…", target: nil, action: nil)
+    private let shareBox = NSButton(checkboxWithTitle: "Share this Mac, so another Mac can control it", target: nil, action: nil)
+    private let shareNote = NSTextField(wrappingLabelWithString: "")
 
     static func run() -> Never {
         let app = NSApplication.shared
@@ -53,6 +55,10 @@ final class AppUI: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDele
         // A Mac that is being shared starts quietly; otherwise the first thing wanted is to connect.
         if !sharing { showConnect() }
         refreshPolicy()
+        // The share line changes without an event (permission granted, address changed).
+        Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            if self?.connectWindow?.isVisible == true { self?.refreshIcon() }
+        }
 
         let env = ProcessInfo.processInfo.environment
         if let to = env["FASTDESK_UI_CONNECT"] {  // for tests: same path as the Connect button
@@ -87,6 +93,8 @@ final class AppUI: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDele
         statusItem.button?.image = image
         if image == nil { statusItem.button?.title = "fd" }
         statusItem.button?.appearsDisabled = !sharing
+        shareBox.state = sharing ? .on : .off
+        shareNote.stringValue = sharing ? shareLine() : "Also in the menu bar, under the screen icon."
     }
 
     // MARK: - Menus
@@ -153,6 +161,8 @@ final class AppUI: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDele
 
     private func shareLine() -> String {
         if let hostProblem { return hostProblem }
+        if host != nil, !CGPreflightScreenCaptureAccess() { return "Allow Screen Recording for fastdesk, then quit and reopen it" }
+        if host != nil, !AXIsProcessTrusted() { return "Allow Accessibility for fastdesk, or mouse and keyboard will not work" }
         if let controlledFrom { return "Controlled from \(controlledFrom)" }
         let ip = AppUI.localAddress()
         return ip.isEmpty ? "Waiting for a connection" : "Waiting for a connection at \(ip)"
@@ -331,6 +341,7 @@ final class AppUI: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDele
         grabBox.state = defaults.bool(forKey: "grab") ? .on : .off
         fullscreenBox.state = defaults.bool(forKey: "fullscreen") ? .on : .off
         updateHint()
+        refreshIcon()
         NSApp.setActivationPolicy(.regular)
         connectWindow?.makeKeyAndOrderFront(nil)
         if ProcessInfo.processInfo.environment["FASTDESK_NOACTIVATE"] == nil { NSApp.activate(ignoringOtherApps: true) }
@@ -363,6 +374,12 @@ final class AppUI: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDele
         hintButton.action = #selector(openAccessibility)
         let go = NSButton(title: "Connect", target: self, action: #selector(connect))
         go.keyEquivalent = "\r"
+        let line = NSBox()
+        line.boxType = .separator
+        shareBox.target = self
+        shareBox.action = #selector(toggleShare)
+        shareNote.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        shareNote.textColor = .secondaryLabelColor
 
         func label(_ s: String) -> NSTextField {
             let l = NSTextField(labelWithString: s)
@@ -377,7 +394,12 @@ final class AppUI: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDele
             [NSGridCell.emptyContentView, hint],
             [NSGridCell.emptyContentView, hintButton],
             [NSGridCell.emptyContentView, go],
+            [line, NSGridCell.emptyContentView],
+            [label("This Mac:"), shareBox],
+            [NSGridCell.emptyContentView, shareNote],
         ])
+        grid.mergeCells(inHorizontalRange: NSRange(location: 0, length: 2), verticalRange: NSRange(location: 7, length: 1))
+        grid.cell(for: line)?.xPlacement = .fill
         grid.rowSpacing = 10
         grid.columnSpacing = 8
         grid.column(at: 0).xPlacement = .trailing
@@ -402,6 +424,7 @@ final class AppUI: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDele
             grid.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20),
             addressBox.widthAnchor.constraint(equalToConstant: 340),
             hint.widthAnchor.constraint(equalToConstant: 340),
+            shareNote.widthAnchor.constraint(equalToConstant: 340),
         ])
         w.center()
         w.initialFirstResponder = addressBox
