@@ -18,28 +18,20 @@ at 60 fps.
 
 ## Install
 
-Download `fastdesk-macos-arm64.tar.gz` from the
-[releases page](https://github.com/ruleking/fastdesk/releases) on both Macs, or fetch it in Terminal:
+From the [releases page](https://github.com/ruleking/fastdesk/releases), on both Macs:
 
-    curl -L -o fastdesk.tar.gz https://github.com/ruleking/fastdesk/releases/latest/download/fastdesk-macos-arm64.tar.gz
-    tar xzf fastdesk.tar.gz
-    cd fastdesk
+- **App:** download `fastdesk-app.zip`, unzip, move `fastdesk.app` to Applications, open it.
+- **Command line:**
 
-The binary is not signed with an Apple developer certificate. If you downloaded it with a browser,
-macOS blocks it until you remove the download mark:
+      curl -L -o fastdesk.tar.gz https://github.com/ruleking/fastdesk/releases/latest/download/fastdesk-macos-arm64.tar.gz
+      tar xzf fastdesk.tar.gz
+      cd fastdesk
 
-    xattr -d com.apple.quarantine fastdesk
+Release builds are signed and notarized, so macOS opens them with its normal question.
 
-A download with `curl` does not get that mark.
-
-Or build it yourself:
-
-    swift build -c release
-    cp .build/release/fastdesk .
+Or build it yourself: `swift build -c release` for the command, `./make-app.sh` for the app.
 
 ## The app
-
-Build it with `./make-app.sh`; the result is `build/fastdesk.app`. Copy it to both Macs.
 
 **On the Mac you want to control:** open fastdesk, click its menu bar icon, choose **Share This Mac**.
 macOS asks for **Screen & System Audio Recording** and **Accessibility** for fastdesk; allow both,
@@ -52,9 +44,9 @@ macOS asks once whether fastdesk may find devices on the local network: allow it
 
 The app and the command share the key file and work with each other in any combination.
 
-An app built with plain `./make-app.sh` has an ad-hoc signature, which changes with every build, so
-macOS asks for the permissions again after each update. Sign with your own certificate to keep
-them: `SIGN_ID="Apple Development: ..." ./make-app.sh`.
+An app you build with plain `./make-app.sh` has an ad-hoc signature, which changes with every build,
+so macOS asks for the permissions again after each update. Signing with your own certificate keeps
+them, and with a Developer ID the script notarizes too; see the top of `make-app.sh`.
 
 ## Setup for the command (once)
 
