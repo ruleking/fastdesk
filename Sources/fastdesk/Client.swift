@@ -1,5 +1,6 @@
 import AVFoundation
 import AppKit
+import ApplicationServices
 import CoreMedia
 import Network
 
@@ -426,6 +427,11 @@ final class Client: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func tick() {
+        // Accessibility was allowed after the window opened: start catching system shortcuts now.
+        if opt.grab, tap == nil, !closed, AXIsProcessTrusted() {
+            installTap()
+            updateTitle()
+        }
         countLock.lock()
         let (f, b) = (frames, bytes)
         let (show, gap) = (Double(showMax) / 1e6, Double(gapMax) / 1e6)

@@ -11,6 +11,42 @@ resolution, slow) and High Performance mode (fast, but replaces your display wit
 capped at 4K and picks the resolution for you). fastdesk shows the real screen at a size you fix,
 at 60 fps.
 
+## Features
+
+**Picture**
+- The host's real display at its own resolution, 60 fps, any size and shape (ultrawide included)
+- Hardware HEVC encode and decode; a frame takes about 17 ms to encode on an M1 Max
+- No buffering anywhere: a frame that cannot be sent in time is skipped, so delay never builds up
+- A still screen costs nothing; a normal desktop uses 1-5 Mbit/s
+- Large frames (switching between full-screen apps) are sent coarse first and sharpened right after
+- Choice of display when the host has several
+
+**Input**
+- Mouse, scroll and keyboard forwarded; the pointer is drawn locally, so it moves without delay
+- Pointer shape follows the host (arrow, text beam, resize...)
+- System shortcuts such as Cmd+Tab and Cmd+Space go to the host while the window has focus,
+  switchable with a hotkey
+- Ctrl+Left / Ctrl+Right stay local, to switch Spaces on the Mac you sit at
+- Keys and buttons are released on the host when the window loses focus or the link drops
+- Text clipboard in both directions
+
+**App**
+- One app for both roles: share this Mac, or connect to another
+- Menu bar item on the shared Mac: on/off, display, key, start at login, who is connected
+- Shared Macs on the network are found automatically and listed by name
+- Window or full screen; reconnects by itself after a drop
+- Signed and notarized
+
+**Command line**
+- The same program as `fastdesk host` and `fastdesk connect`, for scripts and for people who prefer a terminal
+- `--stats` on both sides, with a counter for every place a frame can be lost
+- `linktest` to measure how a link handles sudden large messages
+
+**Security**
+- One TCP connection, encrypted and authenticated with a pre-shared key (TLS-PSK); no certificates
+- Key generated on first run, stored with owner-only permissions
+- Nothing leaves the local network; no account, no relay server
+
 ## Requirements
 
 - Two Apple silicon Macs. Built for macOS 14 or later; tested on macOS 26 only.
