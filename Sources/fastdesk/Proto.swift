@@ -229,6 +229,11 @@ func netParams(key: String) -> NWParameters {
         tls_ciphersuite_t(rawValue: UInt16(TLS_PSK_WITH_AES_128_GCM_SHA256))!)
     let tcp = NWProtocolTCP.Options()
     tcp.noDelay = true
+    // Screen traffic is mostly tiny frames, so TCP keeps its sending window small. A sudden big
+    // frame then goes out in several rounds, each waiting for the other side to acknowledge.
+    // With delayed acknowledgements each round cost tens of ms (measured: up to 509 ms for one
+    // 508 KB frame on a clean gigabit link). Acknowledge at once instead.
+    tcp.disableAckStretching = true
     tcp.enableKeepalive = true
     tcp.keepaliveIdle = 5
     tcp.keepaliveInterval = 2
