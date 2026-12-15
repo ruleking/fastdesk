@@ -17,6 +17,10 @@ enum Msg: UInt8 {
     case needKey = 13  // empty: ask for a keyframe
     // both ways
     case clipboard = 20  // UTF-8 text that was just copied on the sending Mac
+    // link test only
+    case probe = 30  // u32 size: please send that many bytes
+    case probeData = 31
+    case filler = 32
 }
 
 struct Writer {
@@ -247,6 +251,15 @@ func netParams(key: String) -> NWParameters {
 /// port can view and control the host.
 let openKey = "fastdesk-open"
 
+/// Bonjour service type a host announces itself under.
+let bonjourType = "_fastdesk._tcp"
+
+/// True when running as fastdesk.app rather than as a command in a terminal.
+let isApp = Bundle.main.bundleURL.pathExtension == "app"
+
+/// macOS grants Screen Recording and Accessibility to the app that started the process.
+let permissionOwner = isApp ? "fastdesk" : "your terminal app"
+
 // MARK: - Key file (~/.fastdesk/key)
 
 private var keyURL: URL {
@@ -261,6 +274,8 @@ func loadKey() -> String? {
 }
 
 func saveKey(_ key: String) {
+    // A key given through the environment is for one run only: never let it replace the saved one.
+    if ProcessInfo.processInfo.environment["FASTDESK_KEY"] != nil { return }
     let dir = keyURL.deletingLastPathComponent()
     try? FileManager.default.createDirectory(
         at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])

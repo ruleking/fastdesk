@@ -2,8 +2,9 @@
 
 Fixed-resolution, low-latency remote desktop between two Macs on the same network.
 
-One small binary, no account, no cloud, no installer. `host` runs on the Mac you want to control,
-`connect` on the Mac you sit at.
+No account, no cloud, no installer. Use it as an app (`fastdesk.app`: a menu bar item to share a Mac,
+a window to connect to one) or as a command (`fastdesk host` on the Mac you want to control,
+`fastdesk connect` on the Mac you sit at). Both are the same program.
 
 It exists because macOS Screen Sharing gives a choice between Standard mode (keeps your real
 resolution, slow) and High Performance mode (fast, but replaces your display with a virtual one
@@ -36,7 +37,26 @@ Or build it yourself:
     swift build -c release
     cp .build/release/fastdesk .
 
-## Setup (once)
+## The app
+
+Build it with `./make-app.sh`; the result is `build/fastdesk.app`. Copy it to both Macs.
+
+**On the Mac you want to control:** open fastdesk, click its menu bar icon, choose **Share This Mac**.
+macOS asks for **Screen & System Audio Recording** and **Accessibility** for fastdesk; allow both,
+then quit and reopen it. **Copy Key** puts the key on the clipboard. **Start at Login** keeps it shared
+after a restart (the app has to be in the Applications folder for that).
+
+**On the Mac you sit at:** open fastdesk. Shared Macs on the network are listed under **Mac**; pick
+one, or type an address. Paste the key the first time; it is remembered. Click **Connect**.
+macOS asks once whether fastdesk may find devices on the local network: allow it.
+
+The app and the command share the key file and work with each other in any combination.
+
+An app built with plain `./make-app.sh` has an ad-hoc signature, which changes with every build, so
+macOS asks for the permissions again after each update. Sign with your own certificate to keep
+them: `SIGN_ID="Apple Development: ..." ./make-app.sh`.
+
+## Setup for the command (once)
 
 1. On the Mac you want to control, open Terminal (not ssh) and run `./fastdesk host`.
    macOS asks for two permissions for Terminal, under System Settings > Privacy & Security:
@@ -53,8 +73,8 @@ To start the host at login, add `fastdesk-host.command` to System Settings > Gen
 
 ## Use
 
-    fastdesk host [--size 3440x1440] [--fps 60] [--mbps 150] [--display N] [--port 7878]
-                  [--open] [--video-cursor] [--no-low-latency] [--stats]
+    fastdesk host [--size WxH] [--fps 60] [--mbps 150] [--burst-kb 200] [--display N] [--port 7878]
+                  [--open] [--video-cursor] [--no-low-latency] [--no-advertise] [--stats] [--linktest]
     fastdesk connect <ip> [--key KEY] [--fullscreen] [--no-grab] [--port 7878] [--stats]
 
 Keys go to the remote Mac only while the fastdesk window has focus. Click another window to type
@@ -73,9 +93,12 @@ Text you copy on one Mac can be pasted on the other (plain text, up to 1 MB).
 
 | Option | Meaning |
 |---|---|
-| `--size WxH` | Size of the picture that is sent. Use the pixel size of the host's display. |
+| `--size WxH` | Size of the picture that is sent. Default: the display's own pixel size. |
 | `--display N` | Which display to share; the host lists them at start. Default: the main one. |
 | `--mbps N` | Bit budget for bursts. See [Encoder settings](#encoder-settings). |
+| `--burst-kb N` | Largest frame sent as is. See [Burst cap](#burst-cap). 0 turns it off. |
+| `--no-advertise` | Do not announce this Mac on the network (the app lists announced Macs). |
+| `--linktest` | Also answer `fastdesk linktest`. See [Network](#network). |
 | `--open` | No key. Anyone who can reach the port can view and control this Mac. |
 | `--video-cursor` | Draw the pointer into the video instead of sending its shape. |
 | `--no-low-latency` | Use the encoder's default rate control. Adds about 60 ms of delay. |
@@ -139,13 +162,25 @@ which looks like a freeze. Its default mode never skips but holds frames back. S
 low-latency mode with a budget large enough that it never has to skip. The budget is a ceiling
 for bursts: an ordinary desktop uses 1-5 Mbit/s.
 
+### Burst cap
+
+Switching between two full-screen apps changes every pixel at once, and the encoder answers with one
+very large frame: 300-500 KB on a real desktop, against 2-4 KB for a normal frame. That frame takes
+long to cross the link and everything behind it waits. So a frame over `--burst-kb` (default 200) is
+not sent. The same picture is encoded again as a coarse keyframe, about a third of the size, and the
+quality limit is lifted in two steps over the next quarter second. The switch shows up sooner and
+slightly soft, then sharpens. `--stats` counts these as "capped".
+
 ### Network
 
 - Wired gigabit is what this was tuned on: about 1 ms, no spikes.
 - On WiFi it works, but latency spikes show as hitches. Lower the budget, e.g. `--mbps 40`.
-- Known limit: a single very large frame (a few hundred KB, e.g. switching between full-screen
-  apps) can still take a few hundred ms to cross the link, even on gigabit, and the frames behind
-  it are skipped meanwhile. `--stats` shows it as a high "send wait".
+- Known limit: a large frame has been seen to take a few hundred ms to cross a clean gigabit link,
+  far longer than its size explains. `--stats` shows it as a high "send wait". The burst cap makes
+  such frames smaller; the cause is not found yet.
+- To measure a link: start the host with `--linktest`, then run `fastdesk linktest <ip>` on the other
+  Mac. It times a sudden 100, 500 and 1500 KB message in the middle of a stream of tiny ones, over
+  TLS, plain TCP and UDP.
 
 ### Reading `--stats`
 
@@ -174,9 +209,11 @@ for bursts: an ordinary desktop uses 1-5 Mbit/s.
 
 ## Development
 
-Source is four files in `Sources/fastdesk`: `main.swift` (arguments), `Proto.swift` (messages,
-framing, TLS, key file), `Host.swift`, `Client.swift`.
+Source is in `Sources/fastdesk`: `main.swift` (arguments), `Proto.swift` (messages, framing, TLS,
+key file), `Host.swift`, `Client.swift`, `AppUI.swift` (menu bar item and connect window),
+`LinkTest.swift`. `tools/icon.swift` draws the icon.
 
 `fastdesk host --test-pattern` sends a moving bar instead of the screen and ignores input, which
-tests the whole pipeline without any permissions. With `FASTDESK_NOISE=burst` in the environment
-it adds a burst of full-screen noise every 2 seconds, the worst case for the encoder.
+tests the whole pipeline without any permissions. `FASTDESK_NOISE` in the
+environment changes the picture: `burst` adds full-screen noise every 2 seconds (worst case for the
+encoder), `ui` jumps between two desktop-like images every 2 seconds (what switching apps looks like).

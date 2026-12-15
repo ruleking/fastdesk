@@ -5,11 +5,13 @@ let usage = """
     fastdesk: fixed-resolution, low-latency remote desktop between two Macs.
 
     On the Mac you want to control:
-      fastdesk host [--size 3440x1440] [--fps 60] [--mbps 150] [--display N] [--port 7878]
+      fastdesk host [--size WxH] [--fps 60] [--mbps 150] [--display N] [--port 7878]
                     [--open] [--video-cursor] [--stats]
 
     On the Mac you sit at:
       fastdesk connect <ip> [--key KEY] [--fullscreen] [--no-grab] [--port 7878] [--stats]
+
+    Without a command, fastdesk.app opens with a menu bar item and a connect window.
 
     The host prints a key on first run. Give it to the client once with --key; it is remembered.
     host --open needs no key: anyone on the network can then view and control that Mac.
@@ -23,6 +25,8 @@ func fail(_ s: String) -> Never {
 }
 
 var args = Array(CommandLine.arguments.dropFirst())
+// Opened as an app (no command, or only the flags macOS adds): show the UI.
+if isApp, args.first.map({ $0.hasPrefix("-") }) ?? true { AppUI.run() }
 guard let mode = args.first else { fail(usage) }
 args.removeFirst()
 
@@ -51,17 +55,20 @@ case "host":
     if let f = int("--fps", 1...120) { o.fps = f }
     if let m = int("--mbps", 1...500) { o.mbps = m }
     if let d = int("--display", 1...16) { o.display = d }
-    if let s = value("--size") {
+    if let s = value("--size"), s != "auto" {
         let parts = s.lowercased().split(separator: "x").compactMap { Int($0) }
         guard parts.count == 2, parts[0] >= 320, parts[1] >= 200, parts[0] <= 8192, parts[1] <= 8192
         else { fail("--size: expected WIDTHxHEIGHT, e.g. 3440x1440") }
         o.width = parts[0] & ~1
         o.height = parts[1] & ~1
     }
+    o.advertise = !flag("--no-advertise")
     o.testPattern = flag("--test-pattern")
     o.stats = flag("--stats")
     o.videoCursor = flag("--video-cursor")
     o.lowLatency = !flag("--no-low-latency")
+    o.linkTest = flag("--linktest")
+    if let b = int("--burst-kb", 0...100_000) { o.burstKB = b }
     let open = flag("--open")
     if !args.isEmpty { fail("unknown argument: \(args[0])\n\n\(usage)") }
 
@@ -101,6 +108,14 @@ case "connect":
     app.delegate = client
     app.setActivationPolicy(.regular)
     app.run()
+
+case "linktest":
+    var port: UInt16 = 7878
+    if let p = int("--port", 1...65000) { port = UInt16(p) }
+    let given = value("--key")
+    guard args.count == 1, !args[0].hasPrefix("-") else { fail("usage: fastdesk linktest <ip> [--port 7878] [--key KEY]") }
+    guard let key = given ?? loadKey() else { fail("linktest: no key. Pass --key <key printed by the host>.") }
+    LinkTestClient(host: args[0], port: port, key: key).run()
 
 default:
     fail(usage)

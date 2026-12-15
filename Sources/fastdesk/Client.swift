@@ -4,8 +4,9 @@ import CoreMedia
 import Network
 
 struct ClientOptions {
-    var host = ""
+    var host = ""  // address, also shown in the window title
     var port: UInt16 = 7878
+    var endpoint: NWEndpoint?  // a Mac found on the network; used instead of host and port
     var fullscreen = false
     var grab = true  // send system shortcuts (Cmd+Tab, Cmd+Space, ...) to the remote Mac
     var stats = false
@@ -123,6 +124,12 @@ final class Client: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var attempt = 0
     private var window: NSWindow!
     private let view = VideoView(frame: NSRect(x: 0, y: 0, width: 1720, height: 720))
+    private let notice = NSTextField(labelWithString: "")  // shown over the picture while not connected
+    /// Called once, when the window has closed and everything is shut down.
+    var onClose: (() -> Void)?
+    private var closed = false
+    private var timers: [Timer] = []
+    private var tapSource: CFRunLoopSource?
     private var channel: Channel?
     private var format: CMVideoFormatDescription?
     private var waitingForKey = true
@@ -148,7 +155,10 @@ final class Client: NSObject, NSApplicationDelegate, NSWindowDelegate {
         grabEnabled = options.grab
     }
 
-    func applicationDidFinishLaunching(_ note: Notification) {
+    func applicationDidFinishLaunching(_ note: Notification) { open() }
+
+    /// Opens the window and starts connecting.
+    func open() {
         view.client = self
         _ = renderer
         window = NSWindow(
@@ -158,7 +168,21 @@ final class Client: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         window.collectionBehavior = [.fullScreenPrimary]
         window.contentAspectRatio = view.videoSize
-        window.contentView = view
+        let box = NSView(frame: view.frame)
+        view.autoresizingMask = [.width, .height]
+        box.addSubview(view)
+        notice.font = .systemFont(ofSize: 15)
+        notice.textColor = .white
+        notice.alignment = .center
+        notice.maximumNumberOfLines = 3
+        notice.translatesAutoresizingMaskIntoConstraints = false
+        box.addSubview(notice)
+        NSLayoutConstraint.activate([
+            notice.centerXAnchor.constraint(equalTo: box.centerXAnchor),
+            notice.centerYAnchor.constraint(equalTo: box.centerYAnchor),
+            notice.widthAnchor.constraint(lessThanOrEqualTo: box.widthAnchor, constant: -40),
+        ])
+        window.contentView = box
         window.delegate = self
         window.center()
         window.setFrameAutosaveName("fastdesk")
@@ -171,22 +195,40 @@ final class Client: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         if opt.fullscreen { window.toggleFullScreen(nil) }
         if opt.grab { installTap() }
-        Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
-        Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { [weak self] _ in self?.clipTick() }
+        timers = [
+            Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.tick() },
+            Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { [weak self] _ in self?.clipTick() },
+        ]
         updateTitle()
         connect()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { true }
     func windowDidResignKey(_ note: Notification) { releaseKeys() }
+
+    func windowWillClose(_ note: Notification) {
+        guard !closed else { return }
+        closed = true
+        releaseKeys()
+        timers.forEach { $0.invalidate() }
+        timers.removeAll()
+        if let tap {
+            CGEvent.tapEnable(tap: tap, enable: false)
+            if let tapSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), tapSource, .commonModes) }
+            CFMachPortInvalidate(tap)
+        }
+        tap = nil
+        channel?.close("window closed")
+        channel = nil
+        onClose?()
+    }
     func applicationDidResignActive(_ note: Notification) { releaseKeys() }
 
     // MARK: - Network
 
     private func connect() {
-        let conn = NWConnection(
-            host: NWEndpoint.Host(opt.host), port: NWEndpoint.Port(rawValue: opt.port)!,
-            using: netParams(key: keys[attempt % keys.count]))
+        let to = opt.endpoint ?? .hostPort(host: NWEndpoint.Host(opt.host), port: NWEndpoint.Port(rawValue: opt.port)!)
+        let conn = NWConnection(to: to, using: netParams(key: keys[attempt % keys.count]))
         attempt += 1
         let ch = Channel(conn, queue: netQ)
         ch.onMessage = { [weak self] m, d in self?.handle(m, d) }
@@ -195,17 +237,24 @@ final class Client: NSObject, NSApplicationDelegate, NSWindowDelegate {
             self.format = nil
             self.waitingForKey = true
             DispatchQueue.main.async {
-            if self.opt.stats { log("client: connection ended: \(reason)") }
-            if !self.warned, self.attempt >= self.keys.count {
-                log("client: no connection (\(reason)). Check host is running, IP, and key. Retrying.")
-                self.warned = true
-            }
-            self.channel = nil
-            self.held.removeAll()
-            self.pointers.removeAll()
-            self.status = "reconnecting…"
-            self.updateTitle()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.connect() }
+                if self.closed { return }
+                if self.opt.stats { log("client: connection ended: \(reason)") }
+                let tried = self.attempt >= self.keys.count  // every key has had its turn
+                if !self.warned, tried {
+                    log("client: no connection (\(reason)). Check host is running, IP, and key. Retrying.")
+                    self.warned = true
+                }
+                let wasConnected = self.channel != nil
+                self.channel = nil
+                self.held.removeAll()
+                self.pointers.removeAll()
+                if wasConnected || !tried {
+                    self.status = "reconnecting…"
+                } else {
+                    self.status = "no connection: " + Client.plain(reason)
+                }
+                self.updateTitle()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { if !self.closed { self.connect() } }
             }
         }
         ch.start { [weak self] in
@@ -222,6 +271,17 @@ final class Client: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func send(_ m: Msg, _ d: Data = Data()) { channel?.send(m, d) }
+
+    /// A connection error in words someone can act on.
+    private static func plain(_ reason: String) -> String {
+        let r = reason.lowercased()
+        if r.contains("refused") { return "nothing is sharing on that Mac" }
+        if r.contains("-98") || r.contains("ssl") || r.contains("tls") { return "wrong key" }
+        if r.contains("timed out") || r.contains("unreachable") || r.contains("down") || r.contains("nodename") || r.contains("dns") {
+            return "that Mac cannot be reached"
+        }
+        return reason
+    }
 
     private func handle(_ m: Msg, _ d: Data) {
         switch m {
@@ -389,6 +449,8 @@ final class Client: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if let rate, channel != nil { t += " — \(rate)" }
         if tap != nil && !grabEnabled { t += " — shortcuts local" }
         window?.title = t
+        notice.stringValue = channel == nil ? status : ""
+        notice.isHidden = channel != nil
     }
 
     // MARK: - Keyboard
@@ -433,7 +495,7 @@ final class Client: NSObject, NSApplicationDelegate, NSWindowDelegate {
         case 5:  // G
             grabEnabled.toggle()
             updateTitle()
-        case 12: NSApp.terminate(nil)  // Q
+        case 12: window.close()  // Q: ends the app when started from a terminal
         default: break
         }
     }
@@ -467,10 +529,11 @@ final class Client: NSObject, NSApplicationDelegate, NSWindowDelegate {
             userInfo: Unmanaged.passUnretained(self).toOpaque())
         guard let tap else {
             log("client: system shortcuts (Cmd+Tab etc.) stay on this Mac. To send them to the remote,")
-            log("        allow your terminal app in System Settings > Privacy & Security > Accessibility, then restart.")
+            log("        allow \(permissionOwner) in System Settings > Privacy & Security > Accessibility, then restart.")
             return
         }
         let src = CFMachPortCreateRunLoopSource(nil, tap, 0)
+        tapSource = src
         CFRunLoopAddSource(CFRunLoopGetMain(), src, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
     }
