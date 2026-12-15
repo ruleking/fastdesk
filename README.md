@@ -26,7 +26,7 @@ Mouse and keyboard go the other way.
 
 ## Use
 
-    fastdesk host [--size 3440x1440] [--fps 60] [--mbps 40] [--display N] [--port 7878] [--open] [--video-cursor] [--low-latency] [--stats]
+    fastdesk host [--size 3440x1440] [--fps 60] [--mbps 150] [--display N] [--port 7878] [--open] [--video-cursor] [--stats]
     fastdesk connect <ip> [--key KEY] [--fullscreen] [--no-grab] [--port 7878] [--stats]
 
 The pointer you see is the local one, so it moves with no delay; the host only sends its shape.
@@ -36,8 +36,11 @@ Text you copy on one Mac can be pasted on the other (plain text, up to 1 MB).
 
 Ctrl+Left / Ctrl+Right stay on the Mac you sit at, to switch Spaces there.
 
-`--low-latency` on the host uses the encoder's low-latency rate control: steadier bitrate, but it skips
-most frames for seconds after a full-screen change. Off by default.
+`--mbps` is the bit budget for bursts (default 150). A normal desktop uses 1-5 Mbit/s; the budget only
+matters when the whole screen changes. Too low and the encoder skips frames after such a change, which
+shows as a freeze. Lower it on WiFi.
+
+`--stats` on the host also writes its lines to `~/.fastdesk/host.log`.
 
 `--open` on the host drops the key. Anyone who can reach the port can then view and control that Mac.
 

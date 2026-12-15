@@ -13,12 +13,12 @@ struct HostOptions {
     var width = 3440
     var height = 1440
     var fps = 60
-    var mbps = 40
+    var mbps = 150
     var display = 0  // 0 = main display, otherwise 1-based index from the list printed at start
     var testPattern = false  // moving bar instead of the screen; input is ignored
     var stats = false
     var videoCursor = false  // draw the pointer into the video instead of sending its shape
-    var lowLatency = false  // encoder low-latency rate control: steadier bitrate, but skips frames after big changes
+    var lowLatency = true  // encoder low-latency rate control; off adds about 60 ms of delay
 }
 
 /// Counters for one reporting interval. Every place a frame can be lost has its own name.
@@ -273,10 +273,12 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
     // MARK: - Encoder
 
     private func makeEncoder() throws {
-        // Default rate control, not the "low latency" one: measured on this hardware, low-latency
-        // mode throws away most frames for seconds after a full-screen change to repay its bit
-        // budget (90 of 120 skipped at 40 Mbit/s), which shows as a freeze. Default mode sends every
-        // frame and lets the bitrate spike instead; fine on a LAN. --low-latency brings it back.
+        // Measured on an M1 Max at 3440x1440, 60 fps, with a full-screen change every 2 s:
+        //   low-latency rate control,  40 Mbit/s: 35-60 of 120 frames skipped (shows as a freeze)
+        //   low-latency rate control, 150 Mbit/s: none skipped, 17 ms encode delay
+        //   default rate control,      40 Mbit/s: none skipped, but a constant 60 ms encode delay
+        // So: low-latency mode with a budget large enough that it never has to skip. The budget is
+        // a ceiling for bursts; a normal desktop uses 1-5 Mbit/s.
         var s: VTCompressionSession?
         var st: OSStatus = -1
         for lowLatency in (opt.lowLatency ? [true, false] : [false]) {
@@ -499,7 +501,7 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
         CVPixelBufferLockBaseAddress(pb, [])
         if let base = CVPixelBufferGetBaseAddress(pb) {
             let stride = CVPixelBufferGetBytesPerRow(pb)
-            if ProcessInfo.processInfo.environment["FASTDESK_NOISE"] != nil, (patternFrame / 90) % 2 == 1 {
+            if ProcessInfo.processInfo.environment["FASTDESK_NOISE"] != nil, (ProcessInfo.processInfo.environment["FASTDESK_NOISE"] == "burst" ? patternFrame % 120 < 10 : (patternFrame / 90) % 2 == 1) {
                 // Worst case: every pixel changes. Noise is made once, then shifted, to stay at 60 fps.
                 if noise.isEmpty {
                     noise = [UInt8](repeating: 0, count: stride * opt.height + 4096)

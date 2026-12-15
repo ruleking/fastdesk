@@ -5,8 +5,8 @@ let usage = """
     fastdesk: fixed-resolution, low-latency remote desktop between two Macs.
 
     On the Mac you want to control:
-      fastdesk host [--size 3440x1440] [--fps 60] [--mbps 40] [--display N] [--port 7878]
-                    [--open] [--video-cursor] [--low-latency] [--stats]
+      fastdesk host [--size 3440x1440] [--fps 60] [--mbps 150] [--display N] [--port 7878]
+                    [--open] [--video-cursor] [--stats]
 
     On the Mac you sit at:
       fastdesk connect <ip> [--key KEY] [--fullscreen] [--no-grab] [--port 7878] [--stats]
@@ -61,7 +61,7 @@ case "host":
     o.testPattern = flag("--test-pattern")
     o.stats = flag("--stats")
     o.videoCursor = flag("--video-cursor")
-    o.lowLatency = flag("--low-latency")
+    o.lowLatency = !flag("--no-low-latency")
     let open = flag("--open")
     if !args.isEmpty { fail("unknown argument: \(args[0])\n\n\(usage)") }
 
